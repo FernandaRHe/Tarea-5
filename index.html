@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Motor de Render</title>
+<style>
+  * { margin: 0; padding: 0; }
+  body, html { overflow: hidden; background: #000; width: 100%; height: 100%; }
+  canvas { display: block; width: 100% !important; height: 100% !important; }
+  #hud { position: fixed; top: 10px; left: 10px; color: #fff; font-family: monospace; font-size: 14px; z-index: 10; background: rgba(0,0,0,0.8); padding: 10px; }
+  #controls { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); z-index: 10; display: flex; gap: 10px; }
+  button { padding: 8px 12px; font-family: monospace; cursor: pointer; background: #222; color: #fff; border: 1px solid #444; }
+  button.active { background: #00bcd4; color: #000; }
+</style>
+</head>
+<body>
+
+<div id="hud">FPS: <span id="fps-val">--</span> | Instancias: 500 | Draw Calls: <span id="dc-val">--</span></div>
+<div id="controls">
+  <button id="btn-a" class="active">Parte A</button>
+  <button id="btn-b">Parte B (VAT)</button>
+  <button id="btn-c">boneVAT</button>
+</div>
+<canvas id="c"></canvas>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.module.js"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.setSize(window.innerWidth, window.innerHeight, false);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 500);
+camera.position.set(0, 30, 60);
+
+// Iluminación escena
+const ambient = new THREE.AmbientLight(0xffffff, 0.5);
+scene.add(ambient);
+const sun = new THREE.DirectionalLight(0xffffff, 1.5);
+sun.position.set(40, 80, 30);
+scene.add(sun);
+const lightDir = new THREE.Vector3(40, 80, 30).normalize();
+
+// Orbitación cámara manual
+let isDragging = false, prevMouse = { x: 0, y: 0 }, theta = 0.4, phi = 0.6, radius = 65;
+canvas.addEventListener('mousedown', e => { isDragging = true; prevMouse = { x: e.clientX, y: e.clientY }; });
+canvas.addEventListener('mouseup', () => isDragging = false);
+canvas.addEventListener('mousemove', e => {
+  if (!isDragging) return;
+  theta -= (e.clientX - prevMouse.x) * 0.008;
+  phi = Math.max(0.1, Math.min(1.4, phi - (e.clientY - prevMouse.y) * 0.008));
+  prevMouse = { x: e.clientX, y: e.clientY };
+});
+canvas.addEventListener('wheel', e => { radius = Math.max(10, Math.min(150, radius + e.deltaY * 0.05)); });
+
+window.addEventListener('resize', () => {
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+});
+
+// Medidor de FPS
+let frameCount = 0, lastTime = performance.now();
+function updateMetrics() {
+  frameCount++;
+  const now = performance.now();
+  const delta = now - lastTime;
+  if (delta >= 500) {
+    document.getElementById('fps-val').textContent = ((frameCount / delta) * 1000).toFixed(1);
+    frameCount = 0; lastTime = now;
+  }
+  document.getElementById('dc-val').textContent = renderer.info.render.calls;
+}
+
+// Geometría base humana
+function makeHumanoidGeometry() {
+  const body = new THREE.CylinderGeometry(0.3, 0.25, 1.2, 6, 1);
+  const head = new THREE.SphereGeometry(0.22, 6, 5);
+  head.applyMatrix4(new THREE.Matrix4().makeTranslation(0, 0.82, 0));
+  
+  const pos = [], nor = [], idx = [];
+  let offset = 0;
+  for (const geo of [body, head]) {
+    const p = geo.getAttribute('position'), n = geo.getAttribute('normal'), id = geo.getIndex();
+    for (let i = 0; i < p.count; i++) { pos.push(p.getX(i), p.getY(i), p.getZ(i)); nor.push(n.getX(i), n.getY(i), n.getZ(i)); }
+    if (id) { for (let i = 0; i < id.count; i++) idx.push(id.getX(i) + offset); }
+    offset += p.count;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setIndex(idx);
+  return g;
+}
+
+// Generación datos instancias
+const count = 500;
+const instanceData = [];
+const colors = new Float32Array(count * 3);
+for (let i = 0; i < count; i++) {
+  const a = Math.random() * Math.PI * 2, r = 5 + Math.random() * 45;
+  instanceData.push({ x: Math.cos(a) * r, z: Math.sin(a) * r, phase: Math.random() * Math.PI * 2, speed: 0.5 + Math.random() * 1.5, scale: 0.6 + Math.random() * 0.8 });
+  const c = new THREE.Color().setHSL(a / (Math.PI * 2), 0.8, 0.55);
+  colors[i*3] = c.r; colors[i*3+1] = c.g; colors[i*3+2] = c.b;
+}
+
+// PARTE A: InstancedMesh
+const geomA = makeHumanoidGeometry();
+const matA = new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 60 });
+const instancedMesh = new THREE.InstancedMesh(geomA, matA, count);
+instancedMesh.instanceColor = new THREE.InstancedBufferAttribute(colors, 3);
+instancedMesh.frustumCulled = false;
+scene.add(instancedMesh);
+
+const _dummy = new THREE.Object3D();
+function updateInstancedMesh(t) {
+  for (let i = 0; i < count; i++) {
+    const d = instanceData[i];
+    const wave = Math.sin(t * d.speed + d.phase);
+    _dummy.position.set(d.x, wave * 1.5 + d.scale * 0.6, d.z);
+    _dummy.rotation.y = t * d.speed * 0.5 + d.phase;
+    _dummy.rotation.x = wave * 0.15;
+    _dummy.scale.setScalar(d.scale * (1 + wave * 0.08));
+    _dummy.updateMatrix();
+    instancedMesh.setMatrixAt(i, _dummy.matrix);
+  }
+  instancedMesh.instanceMatrix.needsUpdate = true;
+}
+
+// PARTE B: VAT
+const VAT_FRAMES = 32, VAT_VERTS = 64;
+const geomVAT = new THREE.CylinderGeometry(0.3, 0.25, 1.2, 8, 4);
+const vatVertCount = geomVAT.getAttribute('position').count;
+const vatData = new Float32Array(vatVertCount * VAT_FRAMES * 4);
+const posAttr = geomVAT.getAttribute('position');
+
+for (let f = 0; f < VAT_FRAMES; f++) {
+  const t = (f / VAT_FRAMES) * Math.PI * 2;
+  for (let v = 0; v < vatVertCount; v++) {
+    const bx = posAttr.getX(v), by = posAttr.getY(v), bz = posAttr.getZ(v);
+    const isUpper = by > 0, isLeft = bx < 0;
+    const legMove = isUpper ? 0 : (isLeft ? Math.sin(t + Math.PI) : Math.sin(t)) * 0.25;
+    const idx = (f * vatVertCount + v) * 4;
+    vatData[idx] = bx + (isUpper ? Math.sin(t) * 0.12 : 0) * (by / 0.6);
+    vatData[idx+1] = by + (isUpper ? Math.abs(Math.sin(t)) * 0.08 : 0) + legMove * 0.2;
+    vatData[idx+2] = bz + (isUpper ? Math.cos(t) * 0.05 : 0) + (isUpper ? 0 : legMove);
+    vatData[idx+3] = 1.0;
+  }
+}
+
+const vatTexture = new THREE.DataTexture(vatData, vatVertCount, VAT_FRAMES, THREE.RGBAFormat, THREE.FloatType);
+vatTexture.needsUpdate = true;
+vatTexture.magFilter = vatTexture.minFilter = THREE.NearestFilter;
+
+const vatUVs = new Float32Array(vatVertCount * 2);
+for (let v = 0; v < vatVertCount; v++) vatUVs[v*2] = (v + 0.5) / vatVertCount;
+geomVAT.setAttribute('uv', new THREE.BufferAttribute(vatUVs, 2));
+
+const vatOffsets = new Float32Array(count), vatPositions = new Float32Array(count * 3);
+for (let i = 0; i < count; i++) {
+  vatOffsets[i] = Math.random();
+  vatPositions[i*3] = instanceData[i].x; vatPositions[i*3+1] = 0; vatPositions[i*3+2] = instanceData[i].z;
+}
+geomVAT.setAttribute('instanceTimeOffset', new THREE.InstancedBufferAttribute(vatOffsets, 1));
+geomVAT.setAttribute('instancePos', new THREE.InstancedBufferAttribute(vatPositions, 3));
+geomVAT.setAttribute('instanceColor', new THREE.InstancedBufferAttribute(colors, 3));
+
+const vatMaterial = new THREE.RawShaderMaterial({
+  uniforms: { vatTex: { value: vatTexture }, uTime: { value: 0 }, uFrames: { value: VAT_FRAMES }, lightDir: { value: lightDir } },
+  vertexShader: `
+    precision highp float; precision highp sampler2D;
+    attribute vec3 position; attribute vec3 normal; attribute vec2 uv;
+    attribute float instanceTimeOffset; attribute vec3 instancePos; attribute vec3 instanceColor;
+    uniform sampler2D vatTex; uniform float uTime; uniform float uFrames;
+    uniform mat4 projectionMatrix; uniform mat4 modelViewMatrix;
+    varying vec3 vNormal; varying vec3 vColor;
+    void main() {
+      float animTime = mod(uTime * 0.8 + instanceTimeOffset, 1.0);
+      vec4 vatSample = texture2D(vatTex, vec2(uv.x, (floor(animTime * uFrames) + 0.5) / uFrames));
+      vColor = instanceColor; vNormal = normal;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(vatSample.xyz + instancePos, 1.0);
+    }
+  `,
+  fragmentShader: `
+    precision highp float; uniform vec3 lightDir; varying vec3 vNormal; varying vec3 vColor;
+    void main() {
+      float diff = max(dot(normalize(vNormal), lightDir), 0.0);
+      gl_FragColor = vec4(vColor * (0.3 + diff * 1.5), 1.0);
+    }
+  `
+});
+const vatMesh = new THREE.InstancedMesh(geomVAT, vatMaterial, count);
+vatMesh.frustumCulled = false; vatMesh.visible = false;
+scene.add(vatMesh);
+
+// PARTE B: boneVAT
+const BONE_COUNT = 4, BVAT_FRAMES = 32, BVAT_TEX_W = BONE_COUNT * 4;
+const bvat_data = new Float32Array(BVAT_TEX_W * BVAT_FRAMES * 4);
+const boneFrameData = [];
+
+for (let f = 0; f < BVAT_FRAMES; f++) {
+  const t = (f / BVAT_FRAMES) * Math.PI * 2, mats = [];
+  mats.push(new THREE.Matrix4().makeTranslation(0, Math.abs(Math.sin(t)) * 0.15, 0));
+  mats.push(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(Math.cos(t) * 0.05, 0, Math.sin(t) * 0.06)).setPosition(0, 0.6, 0));
+  mats.push(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(Math.sin(t + Math.PI) * 0.5, 0, 0)).setPosition(-0.2, 0, 0));
+  mats.push(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(Math.sin(t) * 0.5, 0, 0)).setPosition(0.2, 0, 0));
+  boneFrameData.push(mats);
+}
+
+for (let f = 0; f < BVAT_FRAMES; f++) {
+  for (let b = 0; b < BONE_COUNT; b++) {
+    const el = boneFrameData[f][b].elements, baseIdx = (f * BVAT_TEX_W + b * 4) * 4;
+    for(let j=0; j<16; j++) bvat_data[baseIdx + j] = el[j];
+  }
+}
+
+const bvatTexture = new THREE.DataTexture(bvat_data, BVAT_TEX_W, BVAT_FRAMES, THREE.RGBAFormat, THREE.FloatType);
+bvatTexture.needsUpdate = true;
+bvatTexture.magFilter = bvatTexture.minFilter = THREE.NearestFilter;
+
+const geomBVAT = new THREE.CylinderGeometry(0.3, 0.25, 1.8, 8, 6);
+const bvatVerts = geomBVAT.getAttribute('position').count;
+const boneIndices = new Float32Array(bvatVerts * 4), boneWeights = new Float32Array(bvatVerts * 4);
+const bpos = geomBVAT.getAttribute('position');
+
+for (let v = 0; v < bvatVerts; v++) {
+  const y = bpos.getY(v), x = bpos.getX(v);
+  if (y > 0.5) { boneIndices[v*4+0] = 0; boneWeights[v*4+0] = 0.3; boneIndices[v*4+1] = 1; boneWeights[v*4+1] = 0.7; }
+  else if (y < -0.2) { boneIndices[v*4+0] = 0; boneWeights[v*4+0] = 0.2; boneIndices[v*4+1] = x < 0 ? 2 : 3; boneWeights[v*4+1] = 0.8; }
+  else { boneIndices[v*4+0] = 0; boneWeights[v*4+0] = 1.0; }
+}
+
+geomBVAT.setAttribute('skinIndex', new THREE.BufferAttribute(boneIndices, 4));
+geomBVAT.setAttribute('skinWeight', new THREE.BufferAttribute(boneWeights, 4));
+geomBVAT.setAttribute('instanceTimeOffset', new THREE.InstancedBufferAttribute(vatOffsets, 1));
+geomBVAT.setAttribute('instancePos', new THREE.InstancedBufferAttribute(vatPositions, 3));
+geomBVAT.setAttribute('instanceColor', new THREE.InstancedBufferAttribute(colors, 3));
+
+const bvatMaterial = new THREE.RawShaderMaterial({
+  uniforms: { bvatTex: { value: bvatTexture }, uTime: { value: 0 }, uFrames: { value: BVAT_FRAMES }, uBoneCount: { value: BONE_COUNT }, lightDir: { value: lightDir } },
+  vertexShader: `
+    precision highp float; precision highp sampler2D;
+    attribute vec3 position; attribute vec3 normal; attribute vec4 skinIndex; attribute vec4 skinWeight;
+    attribute float instanceTimeOffset; attribute vec3 instancePos; attribute vec3 instanceColor;
+    uniform sampler2D bvatTex; uniform float uTime; uniform float uFrames; uniform float uBoneCount;
+    uniform mat4 projectionMatrix; uniform mat4 modelViewMatrix;
+    varying vec3 vNormal; varying vec3 vColor;
+    mat4 getBoneMat(float frame, float boneIdx) {
+      float texW = uBoneCount * 4.0;
+      float v = (frame + 0.5) / uFrames;
+      return mat4(
+        texture2D(bvatTex, vec2((boneIdx * 4.0 + 0.5) / texW, v)),
+        texture2D(bvatTex, vec2((boneIdx * 4.0 + 1.5) / texW, v)),
+        texture2D(bvatTex, vec2((boneIdx * 4.0 + 2.5) / texW, v)),
+        texture2D(bvatTex, vec2((boneIdx * 4.0 + 3.5) / texW, v))
+      );
+    }
+    void main() {
+      float frame = floor(mod(uTime * 0.6 + instanceTimeOffset, 1.0) * uFrames);
+      mat4 skin = skinWeight.x * getBoneMat(frame, skinIndex.x) + skinWeight.y * getBoneMat(frame, skinIndex.y) +
+                  skinWeight.z * getBoneMat(frame, skinIndex.z) + skinWeight.w * getBoneMat(frame, skinIndex.w);
+      vColor = instanceColor;
+      vNormal = normalize((skin * vec4(normal, 0.0)).xyz); // Normales corregidas matematicamente
+      gl_Position = projectionMatrix * modelViewMatrix * vec4((skin * vec4(position, 1.0)).xyz + instancePos, 1.0);
+    }
+  `,
+  fragmentShader: `
+    precision highp float; uniform vec3 lightDir; varying vec3 vNormal; varying vec3 vColor;
+    void main() {
+      float diff = max(dot(normalize(vNormal), lightDir), 0.0);
+      gl_FragColor = vec4(vColor * (0.3 + diff * 1.5), 1.0);
+    }
+  `
+});
+
+const bvatMesh = new THREE.InstancedMesh(geomBVAT, bvatMaterial, count);
+bvatMesh.frustumCulled = false; bvatMesh.visible = false;
+scene.add(bvatMesh);
+
+// Control de Modos
+let currentMode = 'A';
+function setMode(mode) {
+  currentMode = mode;
+  instancedMesh.visible = mode === 'A';
+  vatMesh.visible = mode === 'B';
+  bvatMesh.visible = mode === 'C';
+  document.getElementById('btn-a').className = mode === 'A' ? 'active' : '';
+  document.getElementById('btn-b').className = mode === 'B' ? 'active' : '';
+  document.getElementById('btn-c').className = mode === 'C' ? 'active' : '';
+}
+
+document.getElementById('btn-a').addEventListener('click', () => setMode('A'));
+document.getElementById('btn-b').addEventListener('click', () => setMode('B'));
+document.getElementById('btn-c').addEventListener('click', () => setMode('C'));
+
+// Loop de render
+let t0 = performance.now();
+function animate(now) {
+  requestAnimationFrame(animate);
+  const t = (now - t0) * 0.001;
+
+  camera.position.set(radius * Math.sin(theta) * Math.cos(phi), radius * Math.sin(phi), radius * Math.cos(theta) * Math.cos(phi));
+  camera.lookAt(0, 0, 0);
+
+  if (currentMode === 'A') updateInstancedMesh(t);
+  else if (currentMode === 'B') vatMaterial.uniforms.uTime.value = t;
+  else bvatMaterial.uniforms.uTime.value = t;
+
+  renderer.render(scene, camera);
+  updateMetrics();
+}
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
